@@ -109,3 +109,17 @@ export type EconomyGrant = Static<typeof EconomyGrantSchema>;
 export type EconomyCatalogWriteRequest = Static<typeof EconomyCatalogWriteBodySchema>;
 export type GameSettingsWriteRequest = Static<typeof GameSettingsWriteBodySchema>;
 export type RewardClaimRequest = Static<typeof RewardClaimBodySchema>;
+
+export interface ServiceTokenSummary {
+  id: string;
+  name: string;
+  scopes: string[];
+  createdAt: string;
+  expiresAt: string;
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+  active: boolean;
+}
+export interface ServiceTokenCreated extends ServiceTokenSummary {
+  token: string;
+}

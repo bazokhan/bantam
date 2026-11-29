@@ -4,6 +4,7 @@ import { AdminProvider, useAdmin } from "@/components/dashboard/app-context";
 import { DashboardShell } from "@/components/dashboard/shell";
 import { AdaptersPage } from "@/components/dashboard/adapters";
 import { AuditPage } from "@/components/dashboard/audit";
+import { ServiceTokensPage } from "@/components/dashboard/service-tokens";
 import { BoardsPage } from "@/components/dashboard/boards";
 import { EconomyPage } from "@/components/dashboard/economy";
 import { FlagsPage } from "@/components/dashboard/flags";
@@ -133,6 +134,11 @@ const auditRoute = createRoute({
   path: "/audit",
   component: AuditPage,
 });
+const serviceTokensRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/service-tokens",
+  component: ServiceTokensPage,
+});
 const settingsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/settings",
@@ -162,6 +168,7 @@ const routeTree = rootRoute.addChildren([
   adaptersRoute,
   healthRoute,
   auditRoute,
+  serviceTokensRoute,
   settingsRoute,
 ]);
 
