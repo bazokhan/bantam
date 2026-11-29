@@ -284,7 +284,7 @@ describe("economy foundation", () => {
       ).toBe(5);
       expect(
         upgraded.db.prepare("SELECT version FROM schema_migrations ORDER BY version").pluck().all(),
-      ).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+      ).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
       expect(upgraded.integrity()).toEqual(["ok"]);
     } finally {
       upgraded.close();

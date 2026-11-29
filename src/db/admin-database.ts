@@ -33,6 +33,28 @@ export type AdminAuditRow = {
   created_at: number;
 };
 
+export type ServiceTokenRow = {
+  id: string;
+  name: string;
+  token_hash: string;
+  scopes: string;
+  created_by: string | null;
+  created_at: number;
+  expires_at: number;
+  last_used_at: number | null;
+  revoked_at: number | null;
+};
+
+export type GameSecretRow = {
+  game_id: string;
+  name: string;
+  key_id: string;
+  nonce: Buffer;
+  ciphertext: Buffer;
+  created_at: number;
+  updated_at: number;
+};
+
 export type AdminAuditEntry = {
   adminId: string | null;
   adminUsername: string;
@@ -131,6 +153,76 @@ export class AdminDatabase {
     this.db
       .prepare("UPDATE admin_sessions SET revoked_at=? WHERE family_id=? AND revoked_at IS NULL")
       .run(now, familyId);
+  }
+
+  getGameSecret(gameId: string, name: string): GameSecretRow | undefined {
+    return this.db.prepare("SELECT * FROM game_secrets WHERE game_id=? AND name=?").get(gameId, name) as
+      | GameSecretRow
+      | undefined;
+  }
+
+  listGameSecrets(gameId: string): GameSecretRow[] {
+    return this.db
+      .prepare("SELECT * FROM game_secrets WHERE game_id=? ORDER BY name")
+      .all(gameId) as GameSecretRow[];
+  }
+
+  listAllGameSecrets(): GameSecretRow[] {
+    return this.db.prepare("SELECT * FROM game_secrets ORDER BY game_id, name").all() as GameSecretRow[];
+  }
+
+  putGameSecret(row: {
+    game_id: string;
+    name: string;
+    key_id: string;
+    nonce: Buffer;
+    ciphertext: Buffer;
+    now: number;
+  }): void {
+    this.db
+      .prepare(
+        `INSERT INTO game_secrets(game_id, name, key_id, nonce, ciphertext, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(game_id, name) DO UPDATE SET key_id=excluded.key_id, nonce=excluded.nonce,
+           ciphertext=excluded.ciphertext, updated_at=excluded.updated_at`,
+      )
+      .run(row.game_id, row.name, row.key_id, row.nonce, row.ciphertext, row.now, row.now);
+  }
+
+  removeGameSecrets(gameId: string): void {
+    this.db.prepare("DELETE FROM game_secrets WHERE game_id=?").run(gameId);
+  }
+
+  insertServiceToken(row: Omit<ServiceTokenRow, "last_used_at" | "revoked_at">): void {
+    this.db
+      .prepare(
+        "INSERT INTO service_tokens(id, name, token_hash, scopes, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(row.id, row.name, row.token_hash, row.scopes, row.created_by, row.created_at, row.expires_at);
+  }
+
+  findServiceTokenByHash(tokenHash: string): ServiceTokenRow | undefined {
+    return this.db.prepare("SELECT * FROM service_tokens WHERE token_hash=?").get(tokenHash) as
+      | ServiceTokenRow
+      | undefined;
+  }
+
+  listServiceTokens(): ServiceTokenRow[] {
+    return this.db
+      .prepare("SELECT * FROM service_tokens ORDER BY created_at DESC, id DESC")
+      .all() as ServiceTokenRow[];
+  }
+
+  touchServiceToken(id: string, now: number): void {
+    this.db.prepare("UPDATE service_tokens SET last_used_at=? WHERE id=?").run(now, id);
+  }
+
+  /** Returns false when the token does not exist or was already revoked. */
+  revokeServiceToken(id: string, now: number): boolean {
+    return (
+      this.db.prepare("UPDATE service_tokens SET revoked_at=? WHERE id=? AND revoked_at IS NULL").run(now, id)
+        .changes > 0
+    );
   }
 
   // Append-only. Nothing in the server updates or deletes an audit row.

@@ -231,7 +231,7 @@ function gameSummary(runtime: Runtime, nowMs: number) {
     entries: runtime.db.countBoardEntries(board.id, boardPeriodKey(board, nowMs)),
   }));
   const envKeys = requiredEnvKeys(runtime.game);
-  const presence = envPresence(envKeys);
+  const presence = envPresence(envKeys, runtime.game);
   return {
     id: runtime.game.id,
     displayName: runtime.game.displayName,
@@ -1221,7 +1221,7 @@ export async function registerAdminApi(
   app.get("/admin/api/health", { schema: { response: { 200: HealthResponseSchema } } }, async () => {
     const games = [...runtimes.values()].map((runtime) => {
       const envKeys = requiredEnvKeys(runtime.game);
-      const presence = envPresence(envKeys);
+      const presence = envPresence(envKeys, runtime.game);
       return {
         id: runtime.game.id,
         displayName: runtime.game.displayName,

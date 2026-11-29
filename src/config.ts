@@ -1,4 +1,5 @@
 import { accessSync, constants, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { masterKeysFromEnv, type GameSecretVault } from "./auth/game-secrets.js";
 import { Type, type Static } from "@sinclair/typebox";
 import { Value } from "@sinclair/typebox/value";
 import { BantamError } from "./errors.js";
@@ -33,7 +34,7 @@ const GenericAdapterSpecSchema = Type.Object(
   { additionalProperties: false },
 );
 
-const GameSchema = Type.Object(
+export const GameSchema = Type.Object(
   {
     id: Type.String({ pattern: "^[a-z0-9][a-z0-9-]{1,47}$" }),
     displayName: Type.String({ minLength: 1, maxLength: 80 }),
@@ -56,7 +57,14 @@ export const ManifestSchema = Type.Object(
   { additionalProperties: false },
 );
 
+export type GameWithoutSecrets = Omit<
+  RuntimeGame,
+  "identitySalt" | "sessionSecret" | "cursorSecret" | "pgsClientId" | "pgsClientSecret"
+>;
+
 export type LoadedConfig = {
+  /** Games whose secrets are not all in the environment; completed from the encrypted database at boot. */
+  deferredGames?: GameWithoutSecrets[];
   environment: "development" | "test" | "production";
   dataDir: string;
   games: Map<string, RuntimeGame>;
@@ -182,29 +190,41 @@ function buildLoadedConfig(
     throw new BantamError("invalid-config", `Unknown BANTAM_ONLY_GAME: ${only}`, 500);
   enforceBootRules(manifest.environment, allSelected);
   const games = new Map<string, RuntimeGame>();
+  const deferred: GameWithoutSecrets[] = [];
+  const vaultOn = masterKeysFromEnv(env) !== undefined;
   for (const [i, game] of allSelected.entries()) {
     const adapters: AdapterSpec[] = (game.adapters as unknown[]).map((value, idx) =>
       validateAdapterSpec(value, `/games/${i}/adapters/${idx}`),
     );
     const economy = parseEconomyCatalog(game.economy, `/games/${i}/economy`);
-    const readSecret = (suffix: string): string => {
+    const names = ["IDENTITY_SALT", "SESSION_SECRET", "CURSOR_SECRET"];
+    if (game.authProvider === "pgs-v2") names.push("PGS_CLIENT_ID", "PGS_CLIENT_SECRET");
+    const found = new Map<string, string>();
+    let missing = false;
+    for (const suffix of names) {
       const key = `${game.secretPrefix}_${suffix}`;
       const value = env[key];
-      if (!value || value.length < 16)
-        throw new BantamError("invalid-config", `Missing or short secret: ${key}`, 500);
-      return value;
-    };
+      if (value && value.length >= 16) found.set(suffix, value);
+      else if (vaultOn) missing = true;
+      else throw new BantamError("invalid-config", `Missing or short secret: ${key}`, 500);
+    }
+    if (missing) {
+      // With a master key configured, the rest of this game's secrets may be
+      // in the encrypted database; buildApp completes the game from there.
+      deferred.push({ ...game, adapters, ...(economy ? { economy } : {}) });
+      continue;
+    }
     const runtime: RuntimeGame = {
       ...game,
       adapters,
       ...(economy ? { economy } : {}),
-      identitySalt: readSecret("IDENTITY_SALT"),
-      sessionSecret: readSecret("SESSION_SECRET"),
-      cursorSecret: readSecret("CURSOR_SECRET"),
+      identitySalt: found.get("IDENTITY_SALT")!,
+      sessionSecret: found.get("SESSION_SECRET")!,
+      cursorSecret: found.get("CURSOR_SECRET")!,
     };
     if (game.authProvider === "pgs-v2") {
-      runtime.pgsClientId = readSecret("PGS_CLIENT_ID");
-      runtime.pgsClientSecret = readSecret("PGS_CLIENT_SECRET");
+      runtime.pgsClientId = found.get("PGS_CLIENT_ID")!;
+      runtime.pgsClientSecret = found.get("PGS_CLIENT_SECRET")!;
     }
     games.set(game.id, runtime);
   }
@@ -212,6 +232,7 @@ function buildLoadedConfig(
     environment: manifest.environment,
     dataDir: env.BANTAM_DATA_DIR ?? "/data",
     games,
+    ...(deferred.length > 0 ? { deferredGames: deferred } : {}),
     allowedOrigins: (env.BANTAM_ALLOWED_ORIGINS ?? "")
       .split(",")
       .map((value) => value.trim())
@@ -274,19 +295,19 @@ export function loadConfig(
 // missing or too short. Pure: takes a manifest-shape game entry and returns
 // the enriched runtime form.
 export function resolveGameSecrets(
-  game: Omit<
-    RuntimeGame,
-    "identitySalt" | "sessionSecret" | "cursorSecret" | "pgsClientId" | "pgsClientSecret"
-  >,
+  game: GameWithoutSecrets,
   env: NodeJS.ProcessEnv = process.env,
+  vault?: GameSecretVault,
 ): RuntimeGame {
+  // A stored (encrypted) value wins over the environment; the environment is
+  // the fallback for games that were never moved into the database.
   const read = (suffix: string): string => {
     const key = `${game.secretPrefix}_${suffix}`;
-    const value = env[key];
+    const value = vault?.get(game.id, suffix) ?? env[key];
     if (!value || value.length < 16)
       throw new BantamError(
         "invalid-secret",
-        `Missing or short secret for ${game.id}: ${key} (≥16 chars required)`,
+        `Missing or short secret for ${game.id}: ${suffix} (≥16 chars required; store it with the secrets API or set ${key})`,
         500,
       );
     return value;
