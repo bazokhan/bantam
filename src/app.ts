@@ -10,6 +10,8 @@ import { Registry, collectDefaultMetrics, Counter, Histogram } from "prom-client
 import { loadAdaptersForGame, listLoadedAdapters } from "./adapters/registry.js";
 import { ManifestStore, type ManifestFile } from "./admin/manifest-store.js";
 import { enforceBootRules, resolveGameSecrets } from "./config.js";
+import { GameSecretVault, masterKeysFromEnv } from "./auth/game-secrets.js";
+import { setVaultPresence } from "./admin/env-keys.js";
 import { AdminDatabase } from "./db/admin-database.js";
 import { providerFor } from "./auth/provider.js";
 import { issueSession, revokeSession, rotateSession, verifyAccess } from "./auth/sessions.js";
@@ -322,8 +324,21 @@ export async function buildApp(
   });
 
   const migrationsDirectory = options.migrationsDirectory ?? join(process.cwd(), "migrations");
+  // The admin database also holds the encrypted per-game secrets, so it opens
+  // before the games do.
+  const adminDb = new AdminDatabase(join(config.dataDir, "admin.sqlite"), migrationsDirectory);
+  const secretVault = new GameSecretVault(adminDb, masterKeysFromEnv(process.env));
+  setVaultPresence((gameId, name) => secretVault.has(gameId, name));
+  for (const game of config.games.values()) secretVault.adoptEnv(game);
+  const bootGames = [
+    ...config.games.values(),
+    ...(config.deferredGames ?? []).map((game) => {
+      secretVault.adoptEnv(game);
+      return resolveGameSecrets(game, process.env, secretVault);
+    }),
+  ];
   const registry = new RuntimeRegistry();
-  await registry.replaceAll([...config.games.values()], {
+  await registry.replaceAll(bootGames, {
     dataDir: config.dataDir,
     migrationsDirectory,
     ...(options.iapVerifierFactory ? { iapVerifierFactory: options.iapVerifierFactory } : {}),
@@ -777,7 +792,6 @@ export async function buildApp(
   );
 
   // ─── Admin UI: session-cookie-gated. DB-backed. Always on (no env-var gate). ───────
-  const adminDb = new AdminDatabase(join(config.dataDir, "admin.sqlite"), migrationsDirectory);
   const manifestStore = new ManifestStore(process.env.BANTAM_CONFIG_FILE, config.dataDir);
   const { registerAdmin } = await import("./admin/routes.js");
   // Hide every /admin/* route from the OpenAPI document. The admin UI is
@@ -798,7 +812,10 @@ export async function buildApp(
     // they are real AdapterSpec by the time we get here.
     const games = manifest.games as unknown as Parameters<typeof enforceBootRules>[1];
     enforceBootRules(manifest.environment, games);
-    const enriched = games.map((g) => resolveGameSecrets(g));
+    const enriched = games.map((g) => {
+      secretVault.adoptEnv(g);
+      return resolveGameSecrets(g, process.env, secretVault);
+    });
     const result = await registry.replaceAll(enriched, {
       dataDir: config.dataDir,
       migrationsDirectory,
@@ -818,6 +835,10 @@ export async function buildApp(
     allowedOrigins: config.allowedOrigins,
     version: "0.3.1",
   });
+
+  // Scoped service tokens (game registration and settings only).
+  const { registerServiceApi } = await import("./admin/service-api.js");
+  await registerServiceApi(app, adminDb, registry.map, reloadRuntimes, manifestStore, secretVault);
 
   // Static bundle for the console.
   const { registerAdminUi } = await import("./admin/spa.js");

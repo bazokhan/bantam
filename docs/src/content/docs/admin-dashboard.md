@@ -107,6 +107,41 @@ Field rules:
 
 Every write is gated by the admin session cookie, and each change is logged with the admin identity, game, flag key, and action. A rollout change takes effect on the next client read; no restart or reload is needed.
 
+## Service tokens
+
+A service token is a non-human credential for two jobs only: registering a game and editing a game's settings. It exists so a script or an agent can do those two things without an operator password.
+
+- Scopes: `games:register` (add one game to the manifest) and `games:config` (change a game's display name, auth provider and grace period).
+- A token works on `/admin/api/service/*` only, sent as `Authorization: Bearer bst_...`. It cannot open the console, read players, change the economy, replace the manifest or manage tokens.
+- Only the SHA-256 of a token is stored. The token is shown once, when it is created. Tokens expire (90 days by default, 1 to 365) and can be revoked at once.
+- Every use that changes something writes an audit row (`service.game.register`, `service.game.update`) under the actor `service:<token name>`. Creating and revoking a token write `service.token.create` and `service.token.revoke`.
+- Per-game secrets live encrypted in the database, not in the server environment. Registering a game generates its identity salt, session secret and cursor secret when the body does not supply them, so adding a game needs no environment edit and no restart. The game goes live on the running server.
+- Secrets are envelope-encrypted with AES-256-GCM under one master key. Set `BANTAM_MASTER_KEY` (32 random bytes, base64 or hex) once, or `BANTAM_MASTER_KEYS` as `id:key,id:key` (first is current) to rotate. Each secret is bound to its game and name. Secrets are write-only: the API reports which are set, never a value, and nothing logs one. Without a master key the register route returns 503 and changes nothing.
+- Rotate with a new key listed first, then run `npm run ops rewrap-secrets`.
+- Games whose secrets are already in the environment keep working. They are adopted into the database at boot when a master key is set.
+- Not covered yet: the Google Play service-account JSON for IAP stays in the environment.
+
+Operators manage tokens with the session cookie:
+
+| Method | Path                            | Purpose                                                                               |
+| ------ | ------------------------------- | ------------------------------------------------------------------------------------- |
+| POST   | `/admin/api/service-tokens`     | Create. Body `{ "name", "scopes": [...], "expiresInDays"? }`. Returns the token once. |
+| GET    | `/admin/api/service-tokens`     | List names, scopes, expiry, last use, revoked state. Never the token.                 |
+| DELETE | `/admin/api/service-tokens/:id` | Revoke.                                                                               |
+
+Token routes:
+
+| Method | Path                                        | Scope            | Purpose                                                           |
+| ------ | ------------------------------------------- | ---------------- | ----------------------------------------------------------------- |
+| GET    | `/admin/api/service/games`                  | either           | List game ids.                                                    |
+| POST   | `/admin/api/service/games`                  | `games:register` | Add one game (a manifest game entry). A duplicate id returns 409. |
+| PUT    | `/admin/api/service/games/:gameId/settings` | `games:config`   | Same body as the console settings write.                          |
+| PUT    | `/admin/api/service/games/:gameId/secrets`  | `games:config`   | Set or replace secrets (write-only). Audit-logged by name only.   |
+
+The console has the same write at `PUT /admin/api/games/:gameId/secrets` (cookie auth), and `GET` on it lists which secrets are set.
+
+A missing, malformed, unknown, revoked or expired token all return the same 401. A valid token without the scope returns 403.
+
 ## Routes
 
 ### Console API

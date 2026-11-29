@@ -477,7 +477,7 @@ export async function registerAdmin(
     const runtime = runtimes.get(request.params.gameId);
     if (!runtime) return reply.code(404).type("text/plain").send("game not found");
     const envKeys = requiredEnvKeys(runtime.game);
-    const presence = envPresence(envKeys);
+    const presence = envPresence(envKeys, runtime.game);
     const lastRun = runtime.db.recentRuns(1)[0];
     const allBoards: { adapter: { id: string; version: string }; board: BoardDefinition }[] = [];
     for (const adapter of runtime.adapters.values())
@@ -902,7 +902,7 @@ export async function registerAdmin(
         const total = runtime.game.adapters.length;
         const loaded = runtime.adapters.size;
         const envKeys = requiredEnvKeys(runtime.game);
-        const presence = envPresence(envKeys);
+        const presence = envPresence(envKeys, runtime.game);
         const allEnv = envKeys.every((key) => presence[key]);
         return [
           { html: `<a href="/admin/games/${escapeHtml(id)}">${escapeHtml(id)}</a>`, label: "game" },

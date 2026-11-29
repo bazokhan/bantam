@@ -7,6 +7,9 @@ const PUBLIC_PATHS = new Set(["/admin/login", "/admin/register"]);
 
 function isPublicPath(path: string): boolean {
   if (PUBLIC_PATHS.has(path)) return true;
+  // Service-token routes authenticate with a Bearer token, not a session
+  // cookie (src/admin/service-api.ts checks it on every request).
+  if (path.startsWith("/admin/api/service/")) return true;
   return false;
 }
 
