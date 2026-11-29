@@ -53,6 +53,7 @@ If the manifest path is read-only (e.g. a `:ro` mount in compose), the editor is
 
 For `secretPrefix: BANTAM_GAME_DEMO`, supply:
 
+- `BANTAM_MASTER_KEY` (or `BANTAM_MASTER_KEYS`): encrypts per-game secrets kept in the database. With it set, games need no `BANTAM_GAME_*` secret variables. See the admin dashboard page, Service tokens.
 - `BANTAM_GAME_DEMO_IDENTITY_SALT`
 - `BANTAM_GAME_DEMO_SESSION_SECRET`
 - `BANTAM_GAME_DEMO_CURSOR_SECRET`

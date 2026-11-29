@@ -17,8 +17,25 @@ export function requiredEnvKeys(game: RuntimeGame): string[] {
   return base;
 }
 
-export function envPresence(keys: readonly string[]): Record<string, boolean> {
+let vaultPresence: ((gameId: string, name: string) => boolean) | undefined;
+/** Lets the presence check count secrets stored encrypted in the database. */
+export function setVaultPresence(fn: (gameId: string, name: string) => boolean): void {
+  vaultPresence = fn;
+}
+
+export function envPresence(keys: readonly string[], game?: RuntimeGame): Record<string, boolean> {
   const out: Record<string, boolean> = {};
-  for (const key of keys) out[key] = Boolean(process.env[key]) && (process.env[key] ?? "").length >= 16;
+  for (const key of keys) {
+    if (
+      game &&
+      vaultPresence &&
+      key.startsWith(`${game.secretPrefix}_`) &&
+      vaultPresence(game.id, key.slice(game.secretPrefix.length + 1))
+    ) {
+      out[key] = true;
+      continue;
+    }
+    out[key] = Boolean(process.env[key]) && (process.env[key] ?? "").length >= 16;
+  }
   return out;
 }

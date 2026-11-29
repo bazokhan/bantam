@@ -4,6 +4,8 @@ import { spawnSync } from "node:child_process";
 import { loadConfig } from "../config.js";
 import { GameDatabase } from "../db/game-database.js";
 import { BantamError } from "../errors.js";
+import { GameSecretVault, masterKeysFromEnv } from "../auth/game-secrets.js";
+import { AdminDatabase } from "../db/admin-database.js";
 
 const [command, gameId, ...flags] = process.argv.slice(2);
 const config = loadConfig();
@@ -41,10 +43,16 @@ if (command === "integrity" || command === "quick-check") {
     runLitestream(["restore", "-config", litestreamConfig, path]);
     console.log(JSON.stringify({ gameId, restored: true }));
   }
+} else if (command === "rewrap-secrets") {
+  // Reseals every stored game secret under the active master key (the first id in BANTAM_MASTER_KEYS).
+  const adminDb = new AdminDatabase(join(config.dataDir, "admin.sqlite"), migrations);
+  const changed = new GameSecretVault(adminDb, masterKeysFromEnv()).rewrap();
+  adminDb.close();
+  console.log(JSON.stringify({ rewrapped: changed }));
 } else if (command === "backup-status") runLitestream(["databases", "-config", litestreamConfig]);
 else {
   console.error(
-    "Usage: ops <quick-check|integrity|restore|restore-if-missing|backup-status> [game-id] [--force]",
+    "Usage: ops <quick-check|integrity|restore|restore-if-missing|backup-status|rewrap-secrets> [game-id] [--force]",
   );
   process.exitCode = 2;
 }
