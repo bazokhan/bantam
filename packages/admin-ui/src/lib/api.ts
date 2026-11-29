@@ -5,6 +5,8 @@
  */
 
 import type {
+  ServiceTokenCreated,
+  ServiceTokenSummary,
   ActivityPoint,
   AdapterSourceResponse,
   AdaptersResponse,
@@ -223,6 +225,14 @@ export const api = {
 
   adapterSource: (adapterId: string) =>
     request<AdapterSourceResponse>(`/admin/api/adapters/${encodeURIComponent(adapterId)}/source`),
+
+  serviceTokens: () => request<ServiceTokenSummary[]>("/admin/api/service-tokens"),
+
+  createServiceToken: (body: { name: string; scopes: string[]; expiresInDays: number }) =>
+    request<ServiceTokenCreated>("/admin/api/service-tokens", json("POST", body)),
+
+  revokeServiceToken: (id: string) =>
+    request<void>(`/admin/api/service-tokens/${encodeURIComponent(id)}`, { method: "DELETE" }),
 
   audit: (params: { limit?: number; action?: string; gameId?: string } = {}) => {
     const query = new URLSearchParams();
