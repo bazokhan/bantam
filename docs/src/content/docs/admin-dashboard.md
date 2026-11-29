@@ -121,7 +121,7 @@ A service token is a non-human credential for two jobs only: registering a game 
 - Games whose secrets are already in the environment keep working. They are adopted into the database at boot when a master key is set.
 - Not covered yet: the Google Play service-account JSON for IAP stays in the environment.
 
-Operators manage tokens with the session cookie:
+Operators manage tokens on the **Service tokens** page of the console sidebar: list with status and last-used time, create with scopes and expiry (the token is shown once), and revoke. The same actions are available with the session cookie:
 
 | Method | Path                            | Purpose                                                                               |
 | ------ | ------------------------------- | ------------------------------------------------------------------------------------- |
