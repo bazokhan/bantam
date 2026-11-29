@@ -23,6 +23,7 @@ import {
   Trophy,
   Users,
   X,
+  KeyRound,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -91,6 +92,7 @@ const PLATFORM_NAV = [
   { to: "/adapters", label: "Adapters", icon: Plug },
   { to: "/health", label: "Health", icon: Activity },
   { to: "/audit", label: "Audit", icon: ScrollText },
+  { to: "/service-tokens", label: "Service tokens", icon: KeyRound },
   { to: "/settings", label: "Settings", icon: Settings },
 ] as const;
 

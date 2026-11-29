@@ -35,6 +35,10 @@ const ACTIONS = [
   "item.grant",
   "item.remove",
   "manifest.save",
+  "service.token.create",
+  "service.token.revoke",
+  "service.game.register",
+  "service.game.update",
 ] as const;
 
 const ALL = "all";
