@@ -42,12 +42,19 @@ const ReloadResponseSchema = Type.Object({
   games: Type.Object({ added: Type.Array(Type.String()), removed: Type.Array(Type.String()) }),
 });
 
-/** An origin is scheme://host[:port] with no path, query or trailing slash. */
+/**
+ * An origin is a scheme plus host with no path, query or trailing slash. Any
+ * scheme is allowed: the Android build runs from `capacitor://localhost`, and
+ * refusing a non-http scheme here would lock the app out of its own server.
+ */
 function isOrigin(value: string): boolean {
+  if (value !== value.trim() || value.includes("?") || value.includes("#")) return false;
   try {
     const url = new URL(value);
-    if (url.protocol !== "http:" && url.protocol !== "https:") return false;
-    return url.origin === value.replace(/\/$/, "");
+    if (!url.protocol || !url.host) return false;
+    return (
+      url.origin === value.replace(/\/$/, "") || `${url.protocol}//${url.host}` === value.replace(/\/$/, "")
+    );
   } catch {
     return false;
   }
