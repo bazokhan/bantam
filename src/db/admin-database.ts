@@ -45,6 +45,14 @@ export type ServiceTokenRow = {
   revoked_at: number | null;
 };
 
+export type AdapterFileRow = {
+  file: string;
+  source: string;
+  updated_by: string | null;
+  created_at: number;
+  updated_at: number;
+};
+
 export type GameSecretRow = {
   game_id: string;
   name: string;
@@ -227,6 +235,36 @@ export class AdminDatabase {
     if (this.listAllowedOrigins().length > 0) return this.listAllowedOrigins();
     if (origins.length === 0) return [];
     return this.replaceAllowedOrigins(origins, now);
+  }
+
+  // ─── Stored adapters (SORT-366) ───────────────────────────────────────────
+
+  /** Every adapter uploaded through the service API, newest edit first. */
+  listAdapterFiles(): AdapterFileRow[] {
+    return this.db.prepare("SELECT * FROM adapter_files ORDER BY file").all() as AdapterFileRow[];
+  }
+
+  getAdapterFile(file: string): AdapterFileRow | undefined {
+    return this.db.prepare("SELECT * FROM adapter_files WHERE file=?").get(file) as
+      | AdapterFileRow
+      | undefined;
+  }
+
+  /** Inserts or replaces one adapter's source. Returns the stored row. */
+  putAdapterFile(file: string, source: string, updatedBy: string | null, now = Date.now()): AdapterFileRow {
+    this.db
+      .prepare(
+        `INSERT INTO adapter_files(file, source, updated_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(file) DO UPDATE SET source=excluded.source, updated_by=excluded.updated_by, updated_at=excluded.updated_at`,
+      )
+      .run(file, source, updatedBy, now, now);
+    return this.getAdapterFile(file)!;
+  }
+
+  /** Removes one stored adapter. Returns whether a row was deleted. */
+  deleteAdapterFile(file: string): boolean {
+    return this.db.prepare("DELETE FROM adapter_files WHERE file=?").run(file).changes > 0;
   }
 
   findServiceTokenByHash(tokenHash: string): ServiceTokenRow | undefined {
