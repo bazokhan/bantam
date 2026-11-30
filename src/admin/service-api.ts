@@ -688,6 +688,7 @@ export async function registerServiceApi(
         displayName: string;
         authProvider: "pgs-v2" | "development";
         gracePeriodHours: number;
+        adapters?: unknown[];
       };
       await editManifest((manifest) => {
         const index = manifest.games.findIndex((existing) => existing.id === gameId);
@@ -699,6 +700,7 @@ export async function registerServiceApi(
                 displayName: body.displayName,
                 authProvider: body.authProvider,
                 gracePeriodHours: body.gracePeriodHours,
+                ...(body.adapters ? { adapters: body.adapters } : {}),
               }
             : existing,
         );
@@ -713,6 +715,7 @@ export async function registerServiceApi(
             displayName: body.displayName,
             authProvider: body.authProvider,
             gracePeriodHours: body.gracePeriodHours,
+            ...(body.adapters ? { adapters: body.adapters.length } : {}),
           },
         },
         request,
