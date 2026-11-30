@@ -1,7 +1,7 @@
 import { basename } from "node:path";
 import { BantamError } from "../errors.js";
 import { GenericAdapter } from "./built-in/generic.js";
-import { loadFromDirectory, type LoadedAdapter } from "./loader.js";
+import { loadFromDirectory, rescanDirectory, type LoadedAdapter, type RescanResult } from "./loader.js";
 import type { AdapterSpec, GameAdapterV1 } from "../types.js";
 
 // One cache slot per directory the loader has scanned. Multiple games may
@@ -138,4 +138,36 @@ export function listAdapterGames(): ReadonlyMap<string, readonly string[]> {
     }
   }
   return out;
+}
+
+/**
+ * SORT-366: re-reads the adapter directory without a restart. Files that load
+ * cleanly replace the cached copy; files that fail keep the adapter that is
+ * already running, so a typo in a new file can never drop a live board.
+ */
+export async function rescanAdapterDirectory(
+  dir = preloadedDir ?? process.env.BANTAM_ADAPTERS_DIR ?? "/bantam/adapters",
+): Promise<{
+  reloaded: { file: string; id: string; version: string }[];
+  failed: { file: string; error: string }[];
+}> {
+  const previous = directoryCache.get(dir) ?? new Map<string, LoadedAdapter>();
+  const result: RescanResult = await rescanDirectory(dir);
+  const merged = new Map(previous);
+  for (const [file, entry] of result.loaded) merged.set(file, entry);
+  directoryCache.set(dir, merged);
+  preloadedDir = dir;
+  return {
+    reloaded: [...result.loaded].map(([file, entry]) => ({
+      file,
+      id: entry.adapter.id,
+      version: entry.adapter.version,
+    })),
+    failed: result.failed,
+  };
+}
+
+/** The directory the loader scans, for the admin surface. */
+export function adaptersDirectory(): string {
+  return preloadedDir ?? process.env.BANTAM_ADAPTERS_DIR ?? "/bantam/adapters";
 }

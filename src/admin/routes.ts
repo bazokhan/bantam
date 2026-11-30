@@ -889,10 +889,8 @@ export async function registerAdmin(
   // ─── Health ──────────────────────────────────────────────────────────────────
 
   app.get("/admin/health", async (_request, reply) => {
-    const allowedOrigins = (process.env.BANTAM_ALLOWED_ORIGINS ?? "")
-      .split(",")
-      .map((value) => value.trim())
-      .filter(Boolean);
+    // SORT-366: the table is the truth once seeded; the env is only the seed.
+    const allowedOrigins = adminDb.listAllowedOrigins();
     const cors = allowedOrigins.length
       ? `<ul style="margin:0.25rem 0;padding-left:1.25rem">${allowedOrigins.map((value) => `<li><code>${escapeHtml(value)}</code></li>`).join("")}</ul>`
       : '<p class="muted">No origins configured — same-origin only.</p>';
@@ -919,7 +917,7 @@ export async function registerAdmin(
       ${rows.length ? renderTable(["game", "db", "adapters", "env"], rows) : banner("No games loaded yet.", "warn")}
       <section class="card">
         <h3>CORS (read-only)</h3>
-        <p class="muted">Set <code>BANTAM_ALLOWED_ORIGINS</code> on the host to change. Edited only by restarting the container.</p>
+        <p class="muted">Seeded from <code>BANTAM_ALLOWED_ORIGINS</code> on first boot. Edit through <code>PUT /admin/api/service/origins</code> (scope <code>games:config</code>); a change applies to the next request, no restart.</p>
         ${cors}
       </section>`;
     return reply.type("text/html").send(shell("Health", body, nav("/admin/health")));
