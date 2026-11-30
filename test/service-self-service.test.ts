@@ -221,6 +221,26 @@ describe("SORT-366 self-service onboarding", () => {
       payload: { origins: ["not-an-origin"] },
     });
     expect(bad.statusCode).toBe(400);
+
+    // A native webview origin is not http(s) and must still be accepted.
+    const native = await b.app.inject({
+      method: "PUT",
+      url: "/admin/api/service/origins",
+      headers: bearer(b.token),
+      payload: { origins: ["capacitor://localhost", "https://game.example/path"] },
+    });
+    expect(native.statusCode).toBe(400);
+    const ok = await b.app.inject({
+      method: "PUT",
+      url: "/admin/api/service/origins",
+      headers: bearer(b.token),
+      payload: { origins: ["capacitor://localhost", "https://game.example"] },
+    });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json<{ origins: string[] }>().origins).toEqual([
+      "capacitor://localhost",
+      "https://game.example",
+    ]);
     await b.app.close();
   });
 
