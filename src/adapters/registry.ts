@@ -1,7 +1,13 @@
 import { basename } from "node:path";
 import { BantamError } from "../errors.js";
 import { GenericAdapter } from "./built-in/generic.js";
-import { loadFromDirectory, rescanDirectory, type LoadedAdapter, type RescanResult } from "./loader.js";
+import {
+  loadFromDirectory,
+  loadFromSource,
+  rescanDirectory,
+  type LoadedAdapter,
+  type RescanResult,
+} from "./loader.js";
 import type { AdapterSpec, GameAdapterV1 } from "../types.js";
 
 // One cache slot per directory the loader has scanned. Multiple games may
@@ -21,6 +27,11 @@ const adapterFiles = new Map<string, string>();
 // The admin API needs both to tell a file adapter from a synthesized one.
 type AdapterOrigin = { kind: "file" | "generic"; source: string };
 const adapterOrigins = new Map<string, AdapterOrigin>();
+
+// Adapters uploaded through the service API, keyed by basename. They live in
+// the database, not on a mounted volume, so they survive a restart on a host
+// that mounts nothing. A stored adapter wins over a disk file of the same name.
+const storedAdapters = new Map<string, LoadedAdapter>();
 
 // One preload slot — the directory the runtime container mounts.
 // `preloadAdapterDirectory` may be called once before `buildApp`.
@@ -155,6 +166,9 @@ export async function rescanAdapterDirectory(
   const result: RescanResult = await rescanDirectory(dir);
   const merged = new Map(previous);
   for (const [file, entry] of result.loaded) merged.set(file, entry);
+  // Stored adapters are the operator's latest word: they survive a disk rescan
+  // and beat a same-named file on the mount.
+  for (const [file, entry] of storedAdapters) merged.set(file, entry);
   directoryCache.set(dir, merged);
   preloadedDir = dir;
   return {
@@ -170,4 +184,87 @@ export async function rescanAdapterDirectory(
 /** The directory the loader scans, for the admin surface. */
 export function adaptersDirectory(): string {
   return preloadedDir ?? process.env.BANTAM_ADAPTERS_DIR ?? "/bantam/adapters";
+}
+
+// ─── Stored adapters (SORT-366 follow-up) ───────────────────────────────────
+
+/**
+ * Loads every adapter the database holds. Called once at boot before the games
+ * are built, so an uploaded adapter is live again after a restart without any
+ * file on disk. A stored source that no longer validates is reported, not
+ * thrown: one bad upload must not stop the server from booting.
+ */
+export async function loadStoredAdapters(rows: readonly { file: string; source: string }[]): Promise<{
+  loaded: { file: string; id: string; version: string }[];
+  failed: { file: string; error: string }[];
+}> {
+  storedAdapters.clear();
+  const loaded: { file: string; id: string; version: string }[] = [];
+  const failed: { file: string; error: string }[] = [];
+  for (const row of rows) {
+    try {
+      const entry = await loadFromSource(row.file, row.source);
+      storedAdapters.set(row.file, entry);
+      loaded.push({ file: row.file, id: entry.adapter.id, version: entry.adapter.version });
+    } catch (error) {
+      failed.push({ file: row.file, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  applyStoredToCache();
+  return { loaded, failed };
+}
+
+/**
+ * Validates and registers one uploaded adapter. Throws BantamError on a bad
+ * contract or a duplicate id, so the caller can refuse the write before it is
+ * persisted and leave the running adapter alone.
+ */
+export async function putStoredAdapter(file: string, source: string): Promise<LoadedAdapter> {
+  let entry: LoadedAdapter;
+  try {
+    entry = await loadFromSource(file, source);
+  } catch (error) {
+    // An upload that does not load or does not meet the contract is the
+    // caller's mistake, not a server fault: answer 400 and keep the running
+    // adapter untouched.
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new BantamError("adapter-invalid", `Adapter source rejected: ${detail}`, 400);
+  }
+  const clash = [...storedAdapters].find(
+    ([name, other]) => name !== file && other.adapter.id === entry.adapter.id,
+  );
+  if (clash)
+    throw new BantamError(
+      "adapter-duplicate",
+      `Adapter id ${entry.adapter.id} is already uploaded as ${clash[0]}`,
+      409,
+    );
+  storedAdapters.set(file, entry);
+  applyStoredToCache();
+  return entry;
+}
+
+/** Forgets one uploaded adapter. Returns whether it was there. */
+export function removeStoredAdapter(file: string): boolean {
+  const had = storedAdapters.delete(file);
+  const dir = adaptersDirectory();
+  const cached = directoryCache.get(dir);
+  if (cached) cached.delete(file);
+  return had;
+}
+
+/** What the database holds, for the admin surface. */
+export function listStoredAdapters(): { file: string; id: string; version: string }[] {
+  return [...storedAdapters].map(([file, entry]) => ({
+    file,
+    id: entry.adapter.id,
+    version: entry.adapter.version,
+  }));
+}
+
+function applyStoredToCache(): void {
+  const dir = adaptersDirectory();
+  const cached = directoryCache.get(dir) ?? new Map<string, LoadedAdapter>();
+  for (const [file, entry] of storedAdapters) cached.set(file, entry);
+  directoryCache.set(dir, cached);
 }
