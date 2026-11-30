@@ -203,6 +203,48 @@ describe("SORT-366 adapter upload", () => {
     await restarted.app.close();
   });
 
+  it("points a game at an uploaded adapter through its settings", async () => {
+    const b = await boot();
+    const upload = await b.app.inject({
+      method: "PUT",
+      url: "/admin/api/service/adapters/settings-v1.mjs",
+      headers: bearer(b.token),
+      payload: { source: adapterSource("settings-v1") },
+    });
+    expect(upload.statusCode).toBe(200);
+
+    const settings = await b.app.inject({
+      method: "PUT",
+      url: "/admin/api/service/games/demo/settings",
+      headers: bearer(b.token),
+      payload: {
+        displayName: demo.displayName,
+        authProvider: demo.authProvider,
+        gracePeriodHours: demo.gracePeriodHours,
+        adapters: [{ kind: "file", source: "settings-v1.mjs" }],
+      },
+    });
+    expect(settings.statusCode).toBe(200);
+    expect(await adapterIds(b)).toContain("settings-v1");
+    expect((await playRun(b, "settings-v1", 55)).statusCode).toBe(200);
+
+    // A settings edit that points at nothing is refused and rolled back.
+    const bad = await b.app.inject({
+      method: "PUT",
+      url: "/admin/api/service/games/demo/settings",
+      headers: bearer(b.token),
+      payload: {
+        displayName: demo.displayName,
+        authProvider: demo.authProvider,
+        gracePeriodHours: demo.gracePeriodHours,
+        adapters: [{ kind: "file", source: "missing-v1.mjs" }],
+      },
+    });
+    expect(bad.statusCode).toBeGreaterThanOrEqual(400);
+    expect(await adapterIds(b)).toContain("settings-v1");
+    await b.app.close();
+  });
+
   it("refuses a bad module and leaves the live adapter alone", async () => {
     const b = await boot();
     const good = await b.app.inject({
