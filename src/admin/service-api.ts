@@ -16,6 +16,7 @@ import { Type } from "@sinclair/typebox";
 import { Value } from "@sinclair/typebox/value";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { GameSchema, ManifestSchema } from "../config.js";
+import type { AdapterSpec } from "../types.js";
 import type { AdminDatabase, ServiceTokenRow } from "../db/admin-database.js";
 import { BantamError } from "../errors.js";
 import { opaqueToken, sha256 } from "../util/crypto.js";
@@ -24,7 +25,13 @@ import type { GameSecretVault, SecretName } from "../auth/game-secrets.js";
 import { GameSettingsWriteBodySchema } from "./api-schemas.js";
 import type { ReloadRuntimes } from "./api.js";
 import type { ManifestFile, ManifestStore } from "./manifest-store.js";
-import { adaptersDirectory, rescanAdapterDirectory } from "../adapters/registry.js";
+import {
+  adaptersDirectory,
+  listStoredAdapters,
+  putStoredAdapter,
+  removeStoredAdapter,
+  rescanAdapterDirectory,
+} from "../adapters/registry.js";
 
 export const SERVICE_SCOPES = ["games:register", "games:config"] as const;
 export type ServiceScope = (typeof SERVICE_SCOPES)[number];
@@ -41,6 +48,43 @@ const ReloadResponseSchema = Type.Object({
   failed: Type.Array(Type.Object({ file: Type.String(), error: Type.String() })),
   games: Type.Object({ added: Type.Array(Type.String()), removed: Type.Array(Type.String()) }),
 });
+
+const AdapterFileSchema = Type.Object({
+  file: Type.String(),
+  id: Type.String(),
+  version: Type.String(),
+  stored: Type.Boolean(),
+});
+
+const AdapterListResponseSchema = Type.Object({
+  directory: Type.String(),
+  files: Type.Array(AdapterFileSchema),
+  failed: Type.Array(Type.Object({ file: Type.String(), error: Type.String() })),
+});
+
+const AdapterPutBodySchema = Type.Object({ source: Type.String({ minLength: 1, maxLength: 60_000 }) });
+
+const AdapterPutResponseSchema = Type.Object({
+  file: Type.String(),
+  id: Type.String(),
+  version: Type.String(),
+  stored: Type.Boolean(),
+  games: Type.Object({ added: Type.Array(Type.String()), removed: Type.Array(Type.String()) }),
+});
+
+const AdapterDeleteResponseSchema = Type.Object({
+  file: Type.String(),
+  removed: Type.Boolean(),
+  games: Type.Object({ added: Type.Array(Type.String()), removed: Type.Array(Type.String()) }),
+});
+
+/**
+ * An adapter file name: one basename ending in .js or .mjs, no path. The name is
+ * what a game's manifest points at, so it has to be a plain file name.
+ */
+function isAdapterFileName(value: string): boolean {
+  return value.length <= 64 && /^[A-Za-z0-9][A-Za-z0-9._-]*\.m?js$/.test(value);
+}
 
 /**
  * An origin is a scheme plus host with no path, query or trailing slash. Any
@@ -301,6 +345,102 @@ export async function registerServiceApi(
         failed: scan.failed,
         games: { added: result.added, removed: result.removed },
       };
+    },
+  );
+
+  // An adapter can be uploaded through the API instead of being dropped into
+  // the mounted directory. The source is kept in the database and reloaded at
+  // boot, so it survives a restart with no volume and no mount.
+  app.get(
+    "/admin/api/service/adapters",
+    { schema: { response: { 200: AdapterListResponseSchema } } },
+    async (request) => {
+      authorize(request, "games:config");
+      const storedFiles = new Set(listStoredAdapters().map((entry) => entry.file));
+      const scan = await rescanAdapterDirectory();
+      const files = [
+        ...scan.reloaded.map((entry) => ({ ...entry, stored: storedFiles.has(entry.file) })),
+        ...listStoredAdapters()
+          .filter((entry) => !scan.reloaded.some((loaded) => loaded.file === entry.file))
+          .map((entry) => ({ ...entry, stored: true })),
+      ].sort((a, b) => a.file.localeCompare(b.file));
+      return { directory: adaptersDirectory(), files, failed: scan.failed };
+    },
+  );
+
+  app.put(
+    "/admin/api/service/adapters/:file",
+    {
+      schema: {
+        body: AdapterPutBodySchema,
+        response: { 200: AdapterPutResponseSchema },
+      },
+    },
+    async (request) => {
+      const token = authorize(request, "games:config");
+      const file = (request.params as { file: string }).file;
+      if (!isAdapterFileName(file))
+        throw new BantamError("invalid-adapter-file", `Not an adapter file name: ${file}`, 400);
+      const body = request.body as { source: string };
+      // Validate before persisting: a bad module must leave the running adapter
+      // alone and must not be written to the database.
+      const entry = await putStoredAdapter(file, body.source);
+      adminDb.putAdapterFile(file, body.source, `service:${token.name}`);
+      const loaded = manifestStore.load();
+      if (!loaded.ok) throw new BantamError("manifest-unreadable", loaded.error, 500);
+      const result = await reloadRuntimes(loaded.manifest);
+      audit(
+        { adminId: null, username: `service:${token.name}` },
+        "service.adapters.put",
+        {
+          target: file,
+          details: { id: entry.adapter.id, version: entry.adapter.version, bytes: body.source.length },
+        },
+        request,
+      );
+      return {
+        file,
+        id: entry.adapter.id,
+        version: entry.adapter.version,
+        stored: true,
+        games: { added: result.added, removed: result.removed },
+      };
+    },
+  );
+
+  app.delete(
+    "/admin/api/service/adapters/:file",
+    { schema: { response: { 200: AdapterDeleteResponseSchema } } },
+    async (request) => {
+      const token = authorize(request, "games:config");
+      const file = (request.params as { file: string }).file;
+      if (!isAdapterFileName(file))
+        throw new BantamError("invalid-adapter-file", `Not an adapter file name: ${file}`, 400);
+      const loaded = manifestStore.load();
+      if (!loaded.ok) throw new BantamError("manifest-unreadable", loaded.error, 500);
+      // A game still pointing at this file would lose its board, so the delete
+      // is refused instead of leaving a game that cannot load.
+      const inUse = loaded.manifest.games.filter((game) =>
+        (game.adapters as AdapterSpec[]).some(
+          (spec) => spec.kind === "file" && spec.source.replace(/^.*\//, "") === file,
+        ),
+      );
+      if (inUse.length > 0)
+        throw new BantamError(
+          "adapter-in-use",
+          `Adapter ${file} is still referenced by: ${inUse.map((game) => game.id).join(", ")}`,
+          409,
+        );
+      const had = removeStoredAdapter(file);
+      const deleted = adminDb.deleteAdapterFile(file);
+      const result = await reloadRuntimes(loaded.manifest);
+      audit(
+        { adminId: null, username: `service:${token.name}` },
+        "service.adapters.delete",
+        { target: file, details: { existed: had || deleted } },
+        request,
+      );
+      return { file, removed: had || deleted, games: { added: result.added, removed: result.removed } };
     },
   );
 

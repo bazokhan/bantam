@@ -7,7 +7,7 @@ import formbody from "@fastify/formbody";
 import { Type, type Static } from "@sinclair/typebox";
 import Fastify, { LogController, type FastifyInstance } from "fastify";
 import { Registry, collectDefaultMetrics, Counter, Histogram } from "prom-client";
-import { loadAdaptersForGame, listLoadedAdapters } from "./adapters/registry.js";
+import { loadAdaptersForGame, listLoadedAdapters, loadStoredAdapters } from "./adapters/registry.js";
 import { ManifestStore, type ManifestFile } from "./admin/manifest-store.js";
 import { enforceBootRules, resolveGameSecrets } from "./config.js";
 import { GameSecretVault, masterKeysFromEnv } from "./auth/game-secrets.js";
@@ -349,6 +349,16 @@ export async function buildApp(
       return saved;
     },
   };
+  // SORT-366 follow-up: adapters uploaded through the service API are stored in
+  // the database, so they are re-loaded here before any game is built. No file
+  // on disk and no mount is involved, and a bad stored source is reported
+  // rather than blocking boot.
+  const stored = await loadStoredAdapters(adminDb.listAdapterFiles());
+  if (stored.loaded.length > 0 || stored.failed.length > 0)
+    app.log.info(
+      { loaded: stored.loaded.map((entry) => entry.file), failed: stored.failed.map((entry) => entry.file) },
+      "stored adapters loaded from the database",
+    );
   const secretVault = new GameSecretVault(adminDb, masterKeysFromEnv(process.env));
   setVaultPresence((gameId, name) => secretVault.has(gameId, name));
   for (const game of config.games.values()) secretVault.adoptEnv(game);

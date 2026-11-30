@@ -89,6 +89,24 @@ function validateContract(candidate: unknown, file: string): asserts candidate i
 
 type GameAdapter = GameAdapterV1;
 
+/**
+ * Loads one adapter from source text instead of a file on disk, so an operator
+ * can upload it through the service API. The module is imported as a data: URL,
+ * which keeps the same contract checks the directory loader applies. Adapter
+ * modules are self-contained (no imports), which is what makes this work.
+ */
+export async function loadFromSource(file: string, source: string): Promise<LoadedAdapter> {
+  const encoded = Buffer.from(source, "utf8").toString("base64");
+  const url = `data:text/javascript;base64,${encoded}#${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const module = (await import(url)) as Record<string, unknown>;
+  const candidate =
+    (module.default as GameAdapter | undefined) ??
+    (module.adapter as GameAdapter | undefined) ??
+    (module as unknown as GameAdapter);
+  validateContract(candidate, file);
+  return { adapter: candidate, file };
+}
+
 export type RescanResult = {
   /** Files that loaded cleanly, keyed by basename. */
   loaded: Map<string, LoadedAdapter>;
