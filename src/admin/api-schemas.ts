@@ -686,6 +686,10 @@ export const GameSettingsWriteBodySchema = Type.Object(
     displayName: Type.String({ minLength: 1, maxLength: 80 }),
     authProvider: Type.Union([Type.Literal("pgs-v2"), Type.Literal("development")]),
     gracePeriodHours: Type.Integer({ minimum: 0, maximum: 168 }),
+    // SORT-366: which adapters the game publishes is part of its settings, so a
+    // game can be pointed at an uploaded adapter through the service API. The
+    // specs are validated by the manifest reload, which rolls back on failure.
+    adapters: Type.Optional(Type.Array(Type.Unknown(), { minItems: 1, maxItems: 16 })),
   },
   { additionalProperties: false },
 );
