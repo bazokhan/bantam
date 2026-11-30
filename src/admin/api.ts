@@ -1237,7 +1237,8 @@ export async function registerAdminApi(
     return {
       status: degraded ? "degraded" : "ok",
       environment: manifestEnvironment(manifestStore),
-      allowedOrigins: options.allowedOrigins,
+      // SORT-366: the table is the truth once seeded; the env is only the seed.
+      allowedOrigins: adminDb.listAllowedOrigins(),
       games,
       uptimeSeconds: Math.floor(process.uptime()),
       version: options.version,

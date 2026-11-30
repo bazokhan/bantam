@@ -12,7 +12,9 @@ import type { GameAdapterV1 } from "../types.js";
 //   - `id` and `version` are required strings. `boards` is a readonly array.
 //   - `validateAndDerive(payload, ctx)` returns `{ normalized, values }`.
 //
-// Hot-reload is NOT supported. Restart the container to pick up new files.
+// Rescanning is supported through rescanDirectory: a file that is new or has a
+// newer mtime is re-imported (the ESM cache is busted with a query), so an
+// adapter can be dropped in and reloaded without restarting the container.
 // `.ts` runtime is NOT supported — authors ship compiled `.js`/`.mjs`.
 export type LoadedAdapter = { adapter: GameAdapterV1; file: string };
 
@@ -86,3 +88,49 @@ function validateContract(candidate: unknown, file: string): asserts candidate i
 }
 
 type GameAdapter = GameAdapterV1;
+
+export type RescanResult = {
+  /** Files that loaded cleanly, keyed by basename. */
+  loaded: Map<string, LoadedAdapter>;
+  /** Files that failed to load or failed the contract. They are not in `loaded`. */
+  failed: { file: string; error: string }[];
+};
+
+/**
+ * Re-reads a directory the way boot does, but a bad file fails on its own
+ * instead of taking the whole scan down, and every module is imported with a
+ * cache-busting query so a changed file is really re-read.
+ */
+export async function rescanDirectory(dir: string): Promise<RescanResult> {
+  const loaded = new Map<string, LoadedAdapter>();
+  const failed: { file: string; error: string }[] = [];
+  const idOwners = new Map<string, string>();
+  if (!existsSync(dir)) return { loaded, failed };
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const name = entry.name;
+    if (!name.endsWith(".js") && !name.endsWith(".mjs")) continue;
+    const file = join(dir, name);
+    try {
+      const url = `${pathToFileURL(file).href}?reload=${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const module = (await import(url)) as Record<string, unknown>;
+      const candidate =
+        (module.default as GameAdapter | undefined) ??
+        (module.adapter as GameAdapter | undefined) ??
+        (module as unknown as GameAdapter);
+      validateContract(candidate, file);
+      const owner = idOwners.get(candidate.id);
+      if (owner)
+        throw new BantamError(
+          "adapter-duplicate",
+          `Adapter id ${candidate.id} is registered by both ${owner} and ${file}`,
+          500,
+        );
+      idOwners.set(candidate.id, file);
+      loaded.set(name, { adapter: candidate, file });
+    } catch (error) {
+      failed.push({ file: name, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return { loaded, failed };
+}

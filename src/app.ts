@@ -300,8 +300,17 @@ export async function buildApp(
     routerOptions: { ignoreTrailingSlash: true },
   });
   await app.register(helmet, { contentSecurityPolicy: false });
+  // SORT-366: origins are operator data, not a boot-time constant. The set is
+  // seeded from the environment on first boot and replaced at runtime through
+  // the scoped service route, so adding a game's origin needs no restart.
+  const allowedOrigins = new Set<string>(config.allowedOrigins);
   await app.register(cors, {
-    origin: config.allowedOrigins.length ? config.allowedOrigins : false,
+    origin: (origin, done) => {
+      // A request without an Origin header (curl, a server, a same-origin GET)
+      // is not a cross-origin request and is not this hook's business.
+      if (!origin) return done(null, true);
+      return done(null, allowedOrigins.has(origin));
+    },
     credentials: false,
   });
   await app.register(formbody);
@@ -327,6 +336,19 @@ export async function buildApp(
   // The admin database also holds the encrypted per-game secrets, so it opens
   // before the games do.
   const adminDb = new AdminDatabase(join(config.dataDir, "admin.sqlite"), migrationsDirectory);
+
+  // The environment seeds the table once; after that the table is the truth, so
+  // an operator's edit survives a restart.
+  for (const origin of adminDb.seedAllowedOrigins(config.allowedOrigins)) allowedOrigins.add(origin);
+  const originsStore = {
+    list: (): string[] => [...allowedOrigins].sort(),
+    replace: (list: readonly string[]): string[] => {
+      const saved = adminDb.replaceAllowedOrigins(list);
+      allowedOrigins.clear();
+      for (const origin of saved) allowedOrigins.add(origin);
+      return saved;
+    },
+  };
   const secretVault = new GameSecretVault(adminDb, masterKeysFromEnv(process.env));
   setVaultPresence((gameId, name) => secretVault.has(gameId, name));
   for (const game of config.games.values()) secretVault.adoptEnv(game);
@@ -838,7 +860,15 @@ export async function buildApp(
 
   // Scoped service tokens (game registration and settings only).
   const { registerServiceApi } = await import("./admin/service-api.js");
-  await registerServiceApi(app, adminDb, registry.map, reloadRuntimes, manifestStore, secretVault);
+  await registerServiceApi(
+    app,
+    adminDb,
+    registry.map,
+    reloadRuntimes,
+    manifestStore,
+    secretVault,
+    originsStore,
+  );
 
   // Static bundle for the console.
   const { registerAdminUi } = await import("./admin/spa.js");
