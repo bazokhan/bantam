@@ -1062,8 +1062,12 @@ describe("admin dashboard P3 — folded into /admin/health", () => {
   it("health shows env completeness and CORS origin list", async () => {
     const dataDir = temp();
     setDemoEnv();
-    process.env.BANTAM_ALLOWED_ORIGINS = "https://example.com, https://other.example";
-    const app = await buildApp(config(dataDir, [game()]), { logger: false });
+    // SORT-366: the env seeds the table at boot; buildApp only sees the config,
+    // so the seed is passed the way loadConfig would have passed it.
+    const app = await buildApp(
+      { ...config(dataDir, [game()]), allowedOrigins: ["https://example.com", "https://other.example"] },
+      { logger: false },
+    );
     try {
       const cookie = await adminCookie(app);
       const page = await app.inject({ method: "GET", url: "/admin/health", headers: { cookie } });
@@ -1072,7 +1076,6 @@ describe("admin dashboard P3 — folded into /admin/health", () => {
       expect(page.body).toMatch(/https:\/\/example\.com/);
       expect(page.body).toMatch(/https:\/\/other\.example/);
     } finally {
-      delete process.env.BANTAM_ALLOWED_ORIGINS;
       clearDemoEnv();
       await app.close();
     }

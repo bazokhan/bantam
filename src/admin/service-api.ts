@@ -24,9 +24,34 @@ import type { GameSecretVault, SecretName } from "../auth/game-secrets.js";
 import { GameSettingsWriteBodySchema } from "./api-schemas.js";
 import type { ReloadRuntimes } from "./api.js";
 import type { ManifestFile, ManifestStore } from "./manifest-store.js";
+import { adaptersDirectory, rescanAdapterDirectory } from "../adapters/registry.js";
 
 export const SERVICE_SCOPES = ["games:register", "games:config"] as const;
 export type ServiceScope = (typeof SERVICE_SCOPES)[number];
+
+/** SORT-366: the runtime list of allowed origins, shared with the CORS hook. */
+export type OriginsStore = {
+  list(): string[];
+  replace(origins: readonly string[]): string[];
+};
+
+const ReloadResponseSchema = Type.Object({
+  directory: Type.String(),
+  reloaded: Type.Array(Type.Object({ file: Type.String(), id: Type.String(), version: Type.String() })),
+  failed: Type.Array(Type.Object({ file: Type.String(), error: Type.String() })),
+  games: Type.Object({ added: Type.Array(Type.String()), removed: Type.Array(Type.String()) }),
+});
+
+/** An origin is scheme://host[:port] with no path, query or trailing slash. */
+function isOrigin(value: string): boolean {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+    return url.origin === value.replace(/\/$/, "");
+  } catch {
+    return false;
+  }
+}
 
 export const TOKEN_PREFIX = "bst_";
 const DEFAULT_TTL_DAYS = 90;
@@ -104,6 +129,7 @@ export async function registerServiceApi(
   reloadRuntimes: ReloadRuntimes,
   manifestStore: ManifestStore,
   vault: GameSecretVault,
+  origins: OriginsStore,
 ): Promise<void> {
   const now = () => Date.now();
 
@@ -235,6 +261,74 @@ export async function registerServiceApi(
         request,
       );
       return reply.code(204).send();
+    },
+  );
+
+  // ─── SORT-366: self-service onboarding without a restart ──────────────────
+
+  // Re-reads the adapters directory and reloads every runtime from the current
+  // manifest. A file that fails keeps the adapter that is already live, so a
+  // broken drop-in can never take a board down; the failure is reported, not
+  // thrown.
+  app.post(
+    "/admin/api/service/adapters/reload",
+    { schema: { response: { 200: ReloadResponseSchema } } },
+    async (request) => {
+      const token = authorize(request, "games:config");
+      const scan = await rescanAdapterDirectory();
+      const loaded = manifestStore.load();
+      if (!loaded.ok) throw new BantamError("manifest-unreadable", loaded.error, 500);
+      const result = await reloadRuntimes(loaded.manifest);
+      audit(
+        { adminId: null, username: `service:${token.name}` },
+        "service.adapters.reload",
+        {
+          target: adaptersDirectory(),
+          details: { reloaded: scan.reloaded.map((r) => r.file), failed: scan.failed.map((f) => f.file) },
+        },
+        request,
+      );
+      return {
+        directory: adaptersDirectory(),
+        reloaded: scan.reloaded,
+        failed: scan.failed,
+        games: { added: result.added, removed: result.removed },
+      };
+    },
+  );
+
+  // Allowed origins are operator data now: read and replace them at runtime.
+  // The CORS hook reads the same store, so a change applies to the next request.
+  app.get(
+    "/admin/api/service/origins",
+    { schema: { response: { 200: Type.Object({ origins: Type.Array(Type.String()) }) } } },
+    async (request) => {
+      authorize(request, "games:config");
+      return { origins: origins.list() };
+    },
+  );
+
+  app.put(
+    "/admin/api/service/origins",
+    {
+      schema: {
+        body: Type.Object({ origins: Type.Array(Type.String({ maxLength: 255 }), { maxItems: 64 }) }),
+        response: { 200: Type.Object({ origins: Type.Array(Type.String()) }) },
+      },
+    },
+    async (request) => {
+      const token = authorize(request, "games:config");
+      const body = request.body as { origins: string[] };
+      const bad = body.origins.filter((origin) => !isOrigin(origin));
+      if (bad.length > 0) throw new BantamError("invalid-origin", `Not an origin: ${bad.join(", ")}`, 400);
+      const saved = origins.replace(body.origins);
+      audit(
+        { adminId: null, username: `service:${token.name}` },
+        "service.origins.replace",
+        { target: "allowed_origins", details: { origins: saved } },
+        request,
+      );
+      return { origins: saved };
     },
   );
 

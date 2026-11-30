@@ -201,6 +201,34 @@ export class AdminDatabase {
       .run(row.id, row.name, row.token_hash, row.scopes, row.created_by, row.created_at, row.expires_at);
   }
 
+  // ─── Allowed origins (SORT-366) ───────────────────────────────────────────
+
+  listAllowedOrigins(): string[] {
+    const rows = this.db.prepare("SELECT origin FROM allowed_origins ORDER BY origin").all() as {
+      origin: string;
+    }[];
+    return rows.map((row) => row.origin);
+  }
+
+  /** Replaces the whole list. Returns the list as stored. */
+  replaceAllowedOrigins(origins: readonly string[], now = Date.now()): string[] {
+    const unique = [...new Set(origins.map((value) => value.trim()).filter((value) => value.length > 0))];
+    const tx = this.db.transaction(() => {
+      this.db.prepare("DELETE FROM allowed_origins").run();
+      const insert = this.db.prepare("INSERT INTO allowed_origins(origin, created_at) VALUES (?, ?)");
+      for (const origin of unique) insert.run(origin, now);
+    });
+    tx();
+    return this.listAllowedOrigins();
+  }
+
+  /** Seeds the table from the environment the first time it is empty. */
+  seedAllowedOrigins(origins: readonly string[], now = Date.now()): string[] {
+    if (this.listAllowedOrigins().length > 0) return this.listAllowedOrigins();
+    if (origins.length === 0) return [];
+    return this.replaceAllowedOrigins(origins, now);
+  }
+
   findServiceTokenByHash(tokenHash: string): ServiceTokenRow | undefined {
     return this.db.prepare("SELECT * FROM service_tokens WHERE token_hash=?").get(tokenHash) as
       | ServiceTokenRow
