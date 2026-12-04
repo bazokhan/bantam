@@ -1,0 +1,14 @@
+# Docs site (Astro/Starlight): static build served by nginx. The deploy stamp is
+# written at container start from the deployment's own commit (Coolify sets
+# SOURCE_COMMIT at runtime), so /version.json names what is actually running.
+FROM node:24.22.0-bookworm-slim AS build
+WORKDIR /app
+COPY . .
+RUN npm ci --include=dev --prefix docs
+RUN npm run build --prefix docs
+
+FROM nginx:alpine
+COPY --from=build /app/docs/dist /usr/share/nginx/html
+COPY deploy/docs-stamp.sh /docker-entrypoint.d/40-stamp.sh
+RUN chmod +x /docker-entrypoint.d/40-stamp.sh
+EXPOSE 80
