@@ -9,27 +9,22 @@ COPY src src
 COPY packages packages
 RUN npm run build && npm prune --omit=dev
 
+FROM golang:1.27.5-bookworm AS litestream
+ENV GOTOOLCHAIN=local
+WORKDIR /src
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ && git clone --depth 1 --branch v0.5.21 https://github.com/benbjohnson/litestream.git . \
+ && go build -o /out/litestream ./cmd/litestream
+
 FROM node:24.24.0-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8
-ARG LITESTREAM_VERSION=0.5.16
-ARG TARGETARCH
-# Pull Debian security updates, install only what litestream fetch needs, then
-# drop curl so scanners stop flagging a fetch tool that is unused at runtime.
 RUN set -eux; \
     apt-get update; \
     apt-get upgrade -y --no-install-recommends; \
-    apt-get install -y --no-install-recommends ca-certificates curl; \
-    arch="${TARGETARCH}"; if [ "${arch}" = "amd64" ]; then arch="x86_64"; fi; \
-    asset="litestream-${LITESTREAM_VERSION}-linux-${arch}.tar.gz"; \
-    curl -fsSLo "/tmp/${asset}" "https://github.com/benbjohnson/litestream/releases/download/v${LITESTREAM_VERSION}/${asset}"; \
-    curl -fsSLo /tmp/checksums.txt "https://github.com/benbjohnson/litestream/releases/download/v${LITESTREAM_VERSION}/checksums.txt"; \
-    cd /tmp; grep "  ${asset}$" checksums.txt | sha256sum -c -; \
-    tar -xzf "${asset}"; install -m 0755 litestream /usr/local/bin/litestream; \
-    apt-get purge -y --auto-remove curl; \
-    rm -rf /tmp/* /var/lib/apt/lists/*; \
-    # Runtime only needs `node` + litestream. Drop npm/corepack so scanners
-    # stop reporting their vendored undici/tar (not used in production).
-    rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+    rm -rf /var/lib/apt/lists/* /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
       /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
+COPY --from=litestream /out/litestream /usr/local/bin/litestream
 WORKDIR /app
 COPY --from=build --chown=node:node /app/dist dist
 COPY --from=build --chown=node:node /app/node_modules node_modules
